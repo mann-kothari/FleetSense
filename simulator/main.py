@@ -6,8 +6,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from kafka import KafkaProducer
-
+from kafka import KafkaProducer, DefaultSerializer, JsonSerializer
 
 BOOTSTRAP = "localhost:9092"
 TELEMETRY_TOPIC = "truck-telemetry"
@@ -109,17 +108,30 @@ def main():
     if not 0 <= args.duplicate_rate <= 1:
         parser.error("duplicate-rate must be between 0 and 1")
 
+    
     producer = KafkaProducer(
         bootstrap_servers=BOOTSTRAP,
-        key_serializer=lambda key: key.encode("utf-8"),
-        value_serializer=lambda value: json.dumps(value).encode("utf-8"),
-        acks=1,
-        retries=5,
+
+        # Native kafka-python 3.x serializers
+        key_serializer=DefaultSerializer(),
+        value_serializer=JsonSerializer(),
+
+        # Reliable, idempotent production
+        enable_idempotence=True,
+        acks="all",
+        retries = 10,
+
+        # Batching and compression
         linger_ms=10,
         batch_size=65536,
         compression_type="gzip",
+
+        # Connection and delivery handling
         max_in_flight_requests_per_connection=5,
+        delivery_timeout_ms=120000,
+        request_timeout_ms=30000,
     )
+
 
     trucks = [
         (f"TRUCK_{i:03}", f"SHIP_{i:04}")

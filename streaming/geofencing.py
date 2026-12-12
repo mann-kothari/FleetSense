@@ -1,11 +1,24 @@
 
 import json
+import logging
+import signal
+import sys
 import math
+
+import redis
 from kafka import KafkaConsumer, KafkaProducer
 
-BOOTSTRAP_SERVERS = "localhost:9092"
+# ---------------- CONFIGURATION ----------------
 
-# Demo coordinates. Replace with actual warehouse/customer coordinates.
+BOOTSTRAP_SERVERS = "localhost:9092"
+TELEMETRY_TOPIC = "truck-telemetry"
+SHIPMENT_TOPIC = "shipment-events"
+
+REDIS_HOST = "localhost"
+REDIS_PORT = 6379
+
+CONSUMER_GROUP = "fleetsense-geofencing"
+
 GEOFENCES = {
     "MUMBAI_WAREHOUSE": {
         "latitude": 19.0760,
@@ -19,25 +32,60 @@ GEOFENCES = {
     }
 }
 
+# ---------------- LOGGING ----------------
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+
+logger = logging.getLogger("FleetSense.Geofencing")
+
+# ---------------- CONNECTIONS ----------------
+
+redis_client = redis.Redis(
+    host=REDIS_HOST,
+    port=REDIS_PORT,
+    decode_responses=True
+)
+
+redis_client.ping()
+
 consumer = KafkaConsumer(
-    "truck-telemetry",
+    TELEMETRY_TOPIC,
     bootstrap_servers=BOOTSTRAP_SERVERS,
     value_deserializer=lambda value: json.loads(value.decode("utf-8")),
-    auto_offset_reset="latest",
-    group_id="fleetsense-geofencing"
+    enable_auto_commit=False,
+    auto_offset_reset="earliest",
+    group_id=CONSUMER_GROUP,
+    max_poll_records=500
 )
 
 producer = KafkaProducer(
     bootstrap_servers=BOOTSTRAP_SERVERS,
-    value_serializer=lambda data: json.dumps(data).encode("utf-8")
+    value_serializer=lambda data: json.dumps(data).encode("utf-8"),
+    acks="all",
+    retries=10,
+    enable_idempotence=True
 )
 
-# Remember whether each truck is inside each geofence.
-truck_locations = {}
+running = True
 
+
+def stop_processor(signum, frame):
+    global running
+    logger.info("Shutdown requested.")
+    running = False
+
+
+signal.signal(signal.SIGINT, stop_processor)
+signal.signal(signal.SIGTERM, stop_processor)
+
+
+# ---------------- GEO HELPERS ----------------
 
 def distance_km(lat1, lon1, lat2, lon2):
-    radius = 6371
+    radius = 6371.0
 
     dlat = math.radians(lat2 - lat1)
     dlon = math.radians(lon2 - lon1)
@@ -52,60 +100,162 @@ def distance_km(lat1, lon1, lat2, lon2):
     return 2 * radius * math.asin(math.sqrt(a))
 
 
-print("FleetSense geofencing started...")
+def state_key(truck_id):
+    return f"fleetsense:geofence:{truck_id}"
+
+
+def parse_timestamp(value):
+    from datetime import datetime, timezone
+
+    timestamp = datetime.fromisoformat(
+        value.replace("Z", "+00:00")
+    )
+
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+
+    return timestamp.timestamp()
+
+
+# ---------------- PROCESSING ----------------
+
+def process_event(event):
+
+    truck_id = event["truck_id"]
+    shipment_id = event.get("shipment_id", "")
+    timestamp = event["timestamp"]
+
+    event_epoch = parse_timestamp(timestamp)
+
+    key = state_key(truck_id)
+
+    previous_timestamp = redis_client.hget(
+        key,
+        "last_event_timestamp"
+    )
+
+    # Reject duplicate or older GPS events.
+    if (
+        previous_timestamp is not None
+        and event_epoch <= float(previous_timestamp)
+    ):
+        return
+
+    lat = float(event["latitude"])
+    lon = float(event["longitude"])
+
+    # Validate GPS coordinates.
+    if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError(f"Invalid GPS coordinates for {truck_id}")
+
+    previous_states = redis_client.hgetall(key)
+
+    # Detect transitions.
+    generated_events = []
+
+    for location, fence in GEOFENCES.items():
+
+        distance = distance_km(
+            lat,
+            lon,
+            fence["latitude"],
+            fence["longitude"]
+        )
+
+        inside = distance <= fence["radius_km"]
+
+        previous_value = previous_states.get(location)
+
+        if previous_value is None:
+            was_inside = False
+        else:
+            was_inside = previous_value == "1"
+
+        event_type = None
+
+        if inside and not was_inside:
+            event_type = "GEOFENCE_ENTER"
+
+        elif was_inside and not inside:
+            event_type = "GEOFENCE_EXIT"
+
+        if event_type:
+
+            generated_events.append({
+                "truck_id": truck_id,
+                "shipment_id": shipment_id,
+                "location": location,
+                "event_type": event_type,
+                "timestamp": timestamp,
+                "distance_km": round(distance, 3)
+            })
+
+        previous_states[location] = "1" if inside else "0"
+
+    # Publish all transition events and wait for Kafka acknowledgements.
+    for geo_event in generated_events:
+        producer.send(
+            SHIPMENT_TOPIC,
+            geo_event
+        ).get(timeout=30)
+
+        logger.info(
+            "%s | %s | %s",
+            geo_event["truck_id"],
+            geo_event["location"],
+            geo_event["event_type"]
+        )
+
+    # Save latest GPS timestamp and fence statuses.
+    # This occurs after publishing, so a failed publish won't advance state.
+    redis_client.hset(
+        key,
+        mapping={
+            "last_event_timestamp": event_epoch,
+            **previous_states
+        }
+    )
+
+
+# ---------------- MAIN LOOP ----------------
+
+logger.info("FleetSense geofencing processor started.")
+logger.info("Monitoring %s geofences.", len(GEOFENCES))
 
 try:
-    for message in consumer:
-        event = message.value
 
-        truck_id = event["truck_id"]
-        lat = event["latitude"]
-        lon = event["longitude"]
+    while running:
 
-        if truck_id not in truck_locations:
-            truck_locations[truck_id] = {}
+        records = consumer.poll(
+            timeout_ms=1000,
+            max_records=500
+        )
 
-        for location, fence in GEOFENCES.items():
+        for partition_records in records.values():
 
-            distance = distance_km(
-                lat, lon,
-                fence["latitude"],
-                fence["longitude"]
-            )
+            for message in partition_records:
 
-            inside = distance <= fence["radius_km"]
-            previous = truck_locations[truck_id].get(location)
+                if not running:
+                    break
 
-            event_type = None
+                process_event(message.value)
 
-            if previous is None:
-                if inside:
-                    event_type = "GEOFENCE_ENTER"
-            elif inside and not previous:
-                event_type = "GEOFENCE_ENTER"
-            elif not inside and previous:
-                event_type = "GEOFENCE_EXIT"
-
-            truck_locations[truck_id][location] = inside
-
-            if event_type:
-                geo_event = {
-                    "truck_id": truck_id,
-                    "shipment_id": event["shipment_id"],
-                    "location": location,
-                    "event_type": event_type,
-                    "timestamp": event["timestamp"],
-                    "distance_km": round(distance, 3)
-                }
-
-                producer.send("shipment-events", geo_event)
-                producer.flush()
-
-                print("GEOFENCE EVENT:", geo_event)
+        if records:
+            consumer.commit()
 
 except KeyboardInterrupt:
-    print("Geofencing stopped.")
+    logger.info("Keyboard interruption received.")
+
+except Exception:
+    logger.exception("Geofencing processor failed.")
+    sys.exit(1)
 
 finally:
+
+    logger.info("Closing geofencing processor...")
+
     consumer.close()
     producer.close()
+    redis_client.close()
+
+    logger.info("Geofencing processor stopped.")

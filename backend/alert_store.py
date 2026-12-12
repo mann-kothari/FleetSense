@@ -1,17 +1,37 @@
+import json
+import redis
 
-from threading import Lock
+redis_client = redis.Redis(
+    host="localhost",
+    port=6379,
+    decode_responses=True,
+    socket_connect_timeout=3,
+    socket_timeout=3
+)
 
-alerts = []
-_alert_lock = Lock()
+ALERTS_KEY = "fleetsense:alerts"
+MAX_ALERTS = 500
+
 
 def add_alert(alert: dict):
-    with _alert_lock:
-        alerts.append(alert)
+    """
+    Store an alert in Redis.
+    Keep only the latest 500 alerts.
+    """
+    alert_json = json.dumps(alert, ensure_ascii=False)
 
-        # Keep the latest 500 alerts
-        if len(alerts) > 500:
-            del alerts[:-500]
+    pipeline = redis_client.pipeline()
+    pipeline.lpush(ALERTS_KEY, alert_json)
+    pipeline.ltrim(ALERTS_KEY, 0, MAX_ALERTS - 1)
+    pipeline.execute()
+
 
 def get_alerts():
-    with _alert_lock:
-        return list(reversed(alerts))
+    """
+    Return the latest alerts, newest first.
+    """
+    stored_alerts = redis_client.lrange(
+        ALERTS_KEY, 0, MAX_ALERTS - 1
+    )
+
+    return [json.loads(alert) for alert in stored_alerts]
