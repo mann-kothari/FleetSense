@@ -1,12 +1,20 @@
 
 from fastapi import FastAPI
+import json
+import redis
 
+from fastapi import HTTPException
 from backend.schemas import TelemetryEvent
 from backend.alert_listener import start_alert_listener
 from backend.alert_store import get_alerts
 
 app = FastAPI(title="FleetSense API")
 
+redis_client = redis.Redis(
+    host="localhost",
+    port=6379,
+    decode_responses=True
+)
 
 @app.get("/")
 def home():
@@ -45,3 +53,33 @@ def read_alerts():
         "count": len(current_alerts),
         "alerts": current_alerts
     }
+
+@app.get("/api/v1/trucks")
+def get_live_trucks():
+    truck_ids = redis_client.smembers("fleetsense:trucks")
+
+    trucks = []
+
+    for truck_id in sorted(truck_ids):
+        state = redis_client.get(f"fleetsense:truck:{truck_id}")
+
+        if state:
+            trucks.append(json.loads(state))
+
+    return {
+        "count": len(trucks),
+        "trucks": trucks
+    }
+
+
+@app.get("/api/v1/trucks/{truck_id}")
+def get_live_truck(truck_id: str):
+    state = redis_client.get(f"fleetsense:truck:{truck_id}")
+
+    if not state:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No live state found for {truck_id}"
+        )
+
+    return json.loads(state)
