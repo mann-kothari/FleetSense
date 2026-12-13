@@ -38,6 +38,27 @@ function getAlertTitle(a) {
   return a.alert_type || a.event_type || a.type || "Fleet alert";
 }
 
+function getShipmentLifecycleStatus(shipment) {
+  const candidates = [
+    shipment?.status,
+    shipment?.current_status,
+    shipment?.latest_status,
+    shipment?.shipment_status,
+    shipment?.latest_event?.status,
+    shipment?.latest_event?.shipment_status,
+    shipment?.latest_event?.event_type,
+    shipment?.event_type
+  ];
+  const value = candidates.find(v =>
+    typeof v === "string" && v.trim() && v.toUpperCase() !== "UNKNOWN"
+  );
+  return value ? value.toUpperCase() : "UNKNOWN";
+}
+
+function getShipmentId(shipment) {
+  return shipment?.shipment_id || shipment?.id || shipment?.shipmentId || "";
+}
+
 function getAlertSeverity(a) {
   const text = `${getAlertTitle(a)} ${a.severity || ""}`.toLowerCase();
   if (text.includes("critical") || text.includes("sustained") ||
@@ -50,6 +71,8 @@ function getAlertSeverity(a) {
 function App() {
   const [trucks, setTrucks] = useState([]);
   const [alerts, setAlerts] = useState([]);
+  const [shipmentRecords, setShipmentRecords] = useState([]);
+  const [shipmentApiError, setShipmentApiError] = useState("");
   const [selectedTruckId, setSelectedTruckId] = useState(null);
   const [incidentTruckId, setIncidentTruckId] = useState("TRUCK_COOLING_DEMO");
   const [search, setSearch] = useState("");
@@ -61,15 +84,20 @@ function App() {
   const fetchDashboardData = useCallback(async (manual = false) => {
     if (manual) setRefreshing(true);
     try {
-      const [truckResponse, alertResponse] = await Promise.all([
+      const [truckResponse, alertResponse, shipmentResponse] = await Promise.all([
         fetch(`${API}/api/v1/trucks`),
-        fetch(`${API}/alerts`)
+        fetch(`${API}/alerts`),
+        fetch(`${API}/api/v1/shipments`).catch(() => null)
       ]);
 
       if (!truckResponse.ok) throw new Error("Truck API unavailable");
 
       const truckJson = await truckResponse.json();
       const alertJson = alertResponse.ok ? await alertResponse.json() : [];
+      let shipmentJson = null;
+      if (shipmentResponse?.ok) {
+        shipmentJson = await shipmentResponse.json();
+      }
 
       const truckList = Array.isArray(truckJson)
         ? truckJson
@@ -78,9 +106,16 @@ function App() {
       const alertList = Array.isArray(alertJson)
         ? alertJson
         : alertJson.alerts || alertJson.data || [];
+      const shipmentList = Array.isArray(shipmentJson)
+        ? shipmentJson
+        : shipmentJson?.shipments || shipmentJson?.data || shipmentJson?.items || [];
 
       setTrucks(truckList);
       setAlerts(alertList);
+      setShipmentRecords(shipmentList);
+      setShipmentApiError(shipmentResponse?.ok
+        ? ""
+        : "Shipment lifecycle API unavailable; showing monitoring data only.");
       setLastUpdated(new Date());
       setError("");
     } catch (e) {
@@ -155,14 +190,18 @@ function App() {
         ? (temps.reduce((a, b) => a + b, 0) / temps.length).toFixed(1)
         : "--";
       const hasCritical = members.some(t => getStatus(t) === "Critical");
+      const shipmentRecord = shipmentRecords.find(record => getShipmentId(record) === id);
       return {
         id,
         count: members.length,
         averageTemp: avg,
-        status: hasCritical ? "Attention required" : "Monitoring"
+        status: hasCritical ? "Attention required" : "Monitoring",
+        lifecycleStatus: shipmentRecord
+          ? getShipmentLifecycleStatus(shipmentRecord)
+          : "UNKNOWN"
       };
     });
-  }, [trucks]);
+  }, [trucks, shipmentRecords]);
 
   const criticalAlerts = alerts.filter(
     a => getAlertSeverity(a) === "critical"
@@ -669,7 +708,8 @@ function App() {
             <table>
               <thead>
                 <tr><th>SHIPMENT ID</th><th>REPORTING TRUCKS</th>
-                  <th>AVERAGE TEMPERATURE</th><th>MONITORING STATUS</th></tr>
+                  <th>AVERAGE TEMPERATURE</th><th>DELIVERY STATUS</th>
+                  <th>MONITORING STATUS</th></tr>
               </thead>
               <tbody>
                 {shipments.map(s => (
@@ -677,18 +717,22 @@ function App() {
                     <td className="truck-name">{s.id}</td>
                     <td>{s.count}</td>
                     <td>{s.averageTemp === "--" ? "--" : `${s.averageTemp}°C`}</td>
+                    <td><span className={`status-badge shipment-${s.lifecycleStatus.toLowerCase()}`}>
+                      {s.lifecycleStatus.replaceAll("_", " ")}
+                    </span></td>
                     <td><span className={`status-badge ${s.status === "Monitoring" ? "safe" : "danger"}`}>
                       {s.status}
                     </span></td>
                   </tr>
                 ))}
-                {!shipments.length && <tr><td colSpan="4">Waiting for shipment telemetry...</td></tr>}
+                {!shipments.length && <tr><td colSpan="5">Waiting for shipment telemetry...</td></tr>}
               </tbody>
             </table>
           </div>
           <p className="data-note">
-            Shipment delivery progress is not yet available from the current API.
-            This section reflects shipment IDs and truck telemetry only.
+            Delivery status is fetched from the shipment lifecycle API. Monitoring status is calculated
+            separately from current truck temperature readings.
+            {shipmentApiError ? ` ${shipmentApiError}` : ` ${shipmentRecords.length} shipment records received from the backend.`}
           </p>
         </section>
 

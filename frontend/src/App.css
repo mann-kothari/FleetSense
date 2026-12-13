@@ -379,3 +379,22 @@ footer {
 @media (max-width: 700px) {
   .incident-details-grid { grid-template-columns: 1fr; }
 }
+
+
+/* Shipment lifecycle status badges */
+.status-badge.shipment-created,
+.status-badge.shipment-picked-up {
+  background: #eaf1ff; color: #3566c8;
+}
+.status-badge.shipment-in-transit {
+  background: #f0eaff; color: #7650bf;
+}
+.status-badge.shipment-arrived {
+  background: #fff2e4; color: #a9651b;
+}
+.status-badge.shipment-delivered {
+  background: #e5f8ef; color: #16875f;
+}
+.status-badge.shipment-unknown {
+  background: #f0f1f4; color: #687386;
+}

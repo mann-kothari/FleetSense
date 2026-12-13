@@ -1,0 +1,184 @@
+
+# ==========================================
+# FleetSense - Complete Git Ignore
+# ==========================================
+
+# ---------- Environment & Secrets ----------
+.env
+.env.*
+!.env.example
+*.pem
+*.ppk
+*.key
+*.crt
+*.cer
+*.p12
+*.pfx
+secrets/
+credentials/
+.aws/
+.ssh/
+
+# ---------- Python ----------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# ---------- Python Virtual Environments ----------
+venv/
+.venv/
+env/
+ENV/
+env.bak/
+venv.bak/
+
+# ---------- Python Testing & Coverage ----------
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+.cache/
+hypothesis/
+coverage.xml
+nosetests.xml
+test-results/
+
+# ---------- Jupyter ----------
+.ipynb_checkpoints/
+
+# ---------- FastAPI / Application Logs ----------
+*.log
+logs/
+log/
+uvicorn.log
+celerybeat-schedule
+celerybeat.pid
+
+# ---------- Node.js / React / Vite ----------
+node_modules/
+frontend/node_modules/
+frontend/dist/
+frontend/build/
+dist/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+.npm/
+.eslintcache
+.stylelintcache
+.vite/
+
+# ---------- React / Vite Local Environment ----------
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# ---------- Docker ----------
+.docker/
+docker-compose.override.yml
+
+# ---------- Kafka Local Data ----------
+kafka/data/
+kafka/logs/
+kafka/kraft-combined-logs/
+kafka/__pycache__/
+
+# ---------- Redis Local Data ----------
+redis_data/
+*.rdb
+*.aof
+dump.rdb
+appendonly.aof
+
+# ---------- AI / Machine Learning ----------
+*.pkl
+*.pickle
+*.joblib
+*.model
+*.h5
+*.keras
+*.onnx
+*.pt
+*.pth
+*.ckpt
+*.safetensors
+models/
+ai/models/
+ai/artifacts/
+mlruns/
+wandb/
+runs/
+
+# Keep model documentation and placeholders
+!models/README.md
+!ai/models/README.md
+
+# ---------- Data & Temporary Files ----------
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+*.orig
+*.old
+temp/
+tmp/
+output/
+outputs/
+
+# Ignore local datasets, not source schemas or sample data
+data/raw/
+data/processed/
+datasets/
+*.parquet
+*.feather
+
+# ---------- IDE: VS Code ----------
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.example.json
+
+# ---------- PyCharm / IntelliJ ----------
+.idea/
+*.iml
+
+# ---------- Windows ----------
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# ---------- macOS ----------
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# ---------- Git ----------
+*.patch
+*.diff
+
+# ---------- Local Deployment Files ----------
+*.local
+.local/
