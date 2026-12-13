@@ -15,7 +15,7 @@ import {
 import "leaflet/dist/leaflet.css";
 import "./App.css";
 
-const API = "http://localhost:8000";
+const API = "";
 const MIN_TEMP = 2;
 const MAX_TEMP = 8;
 

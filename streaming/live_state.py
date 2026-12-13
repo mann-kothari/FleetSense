@@ -10,6 +10,7 @@ from kafka import KafkaConsumer
 KAFKA_SERVER = "localhost:9092"
 REDIS_HOST = "localhost"
 REDIS_PORT = 6379
+METRICS_STREAM_KEY = "fleetsense:metrics:stream_processed_total"
 
 CONSUMER_GROUP = "fleetsense-live-state"
 TOPIC = "truck-telemetry"
@@ -145,11 +146,15 @@ try:
             max_records=500
         )
 
+        processed_in_poll = 0
         for messages in records.values():
             for message in messages:
                 update_truck_state(message.value)
+                processed_in_poll += 1
 
-        # Commit only after Redis processing succeeds.
+        # Count records handled by this consumer, then commit offsets.
+        if processed_in_poll:
+            r.incrby(METRICS_STREAM_KEY, processed_in_poll)
         if records:
             consumer.commit()
 

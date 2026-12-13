@@ -13,6 +13,7 @@ TOPIC = "shipment-events"
 CONSUMER_GROUP = "fleetsense-shipment-state"
 REDIS_HOST = "localhost"
 REDIS_PORT = 6379
+METRICS_STREAM_KEY = "fleetsense:metrics:stream_processed_total"
 MAX_EVENTS_PER_SHIPMENT = 100
 
 logging.basicConfig(
@@ -181,11 +182,17 @@ try:
     while running:
         records = consumer.poll(timeout_ms=1000, max_records=500)
 
+        processed_in_poll = 0
         for partition_records in records.values():
             for message in partition_records:
                 if not running:
                     break
                 store_shipment_event(message.value)
+                processed_in_poll += 1
+
+        # Count records handled by this consumer, then commit offsets.
+        if processed_in_poll:
+            redis_client.incrby(METRICS_STREAM_KEY, processed_in_poll)
 
         # Commit only after all events in this poll were processed.
         if records:

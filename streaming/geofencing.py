@@ -16,6 +16,7 @@ SHIPMENT_TOPIC = "shipment-events"
 
 REDIS_HOST = "localhost"
 REDIS_PORT = 6379
+METRICS_STREAM_KEY = "fleetsense:metrics:stream_processed_total"
 
 CONSUMER_GROUP = "fleetsense-geofencing"
 
@@ -231,6 +232,7 @@ try:
             max_records=500
         )
 
+        processed_in_poll = 0
         for partition_records in records.values():
 
             for message in partition_records:
@@ -239,7 +241,10 @@ try:
                     break
 
                 process_event(message.value)
+                processed_in_poll += 1
 
+        if processed_in_poll:
+            redis_client.incrby(METRICS_STREAM_KEY, processed_in_poll)
         if records:
             consumer.commit()
 

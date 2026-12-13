@@ -1,16 +1,19 @@
 
 import argparse
 import json
+import os
 import random
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from kafka import KafkaProducer, DefaultSerializer, JsonSerializer
 
 BOOTSTRAP = "localhost:9092"
 TELEMETRY_TOPIC = "truck-telemetry"
 SHIPMENT_TOPIC = "shipment-events"
+METRICS_FILE = Path(__file__).resolve().parent.parent / "runtime_metrics.json"
 
 ROUTE = {
     "latitude": 19.0760,
@@ -142,8 +145,66 @@ def main():
     telemetry_count = 0
     shipment_count = 0
     duplicate_count = 0
+    submitted_count = 0
+    acknowledged_count = 0
+    failed_count = 0
     start = time.monotonic()
     next_report = start + 5
+    next_metrics_write = start
+    previous_window_count = 0
+    previous_window_time = start
+
+    def on_delivery_success(_metadata):
+        nonlocal acknowledged_count
+        acknowledged_count += 1
+
+    def on_delivery_error(_error):
+        nonlocal failed_count
+        failed_count += 1
+
+    def send_event(topic, truck_id, event):
+        nonlocal submitted_count
+        future = producer.send(topic, key=truck_id, value=event)
+        future.add_callback(on_delivery_success)
+        future.add_errback(on_delivery_error)
+        submitted_count += 1
+
+    def write_metrics(current_time):
+        nonlocal next_metrics_write, previous_window_count, previous_window_time
+        if current_time < next_metrics_write:
+            return
+        window_seconds = max(current_time - previous_window_time, 0.001)
+        current_original_count = telemetry_count + shipment_count
+        window_events = current_original_count - previous_window_count
+        metrics = {
+            "sim_eps": round(window_events / window_seconds, 2),
+            "produced_total": acknowledged_count,
+            "simulator_submitted_total": submitted_count,
+            "simulator_failed_total": failed_count,
+            "telemetry_total": telemetry_count,
+            "shipment_total": shipment_count,
+            "duplicate_total": duplicate_count,
+            "updated_at_unix": time.time()
+        }
+        # Use a process-specific temporary file and retry transient Windows locks.
+        temp_file = METRICS_FILE.with_name(
+            f"{METRICS_FILE.stem}.{os.getpid()}.tmp"
+        )
+        temp_file.write_text(json.dumps(metrics), encoding="utf-8")
+        last_error = None
+        for attempt in range(8):
+            try:
+                os.replace(temp_file, METRICS_FILE)
+                last_error = None
+                break
+            except PermissionError as exc:
+                last_error = exc
+                time.sleep(0.1 * (attempt + 1))
+        if last_error is not None:
+            raise last_error
+        previous_window_count = current_original_count
+        previous_window_time = current_time
+        next_metrics_write = current_time + 1
 
     print(f"Starting FleetSense simulator")
     print(f"Target: {args.rate:,} events/sec")
@@ -172,22 +233,15 @@ def main():
                 event = build_shipment_event(truck_id, shipment_id)
                 shipment_count += 1
 
-            producer.send(
-                topic,
-                key=truck_id,
-                value=event
-            )
+            send_event(topic, truck_id, event)
 
             # Send an identical event again to simulate duplication.
             if random.random() < args.duplicate_rate:
-                producer.send(
-                    topic,
-                    key=truck_id,
-                    value=event
-                )
+                send_event(topic, truck_id, event)
                 duplicate_count += 1
 
             now = time.monotonic()
+            write_metrics(now)
             if now >= next_report:
                 elapsed = now - start
                 actual_rate = (telemetry_count + shipment_count) / elapsed
@@ -202,6 +256,7 @@ def main():
 
         print("Waiting for Kafka to acknowledge pending messages...")
         producer.flush(timeout=120)
+        write_metrics(time.monotonic())
 
     finally:
         producer.close(timeout=120)
